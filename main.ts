@@ -22,14 +22,16 @@ const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 if (!pngMagic.every((v, i) => bytes[i] === v)) {
   throw new Error("entry.png is not a PNG file");
 }
-// Gate limits: at most 1 MiB and 1024x1024. Width/height live in IHDR.
+// Gate limits: at most 1 MiB and exactly 1024x1024 — the entry is one
+// square image, so anything smaller or non-square is rejected here.
+// Width/height live in IHDR.
 if (bytes.length > 1048576) {
   throw new Error(`entry.png is ${bytes.length} bytes, over the 1 MiB cap`);
 }
 const width = bytes.readUInt32BE(16);
 const height = bytes.readUInt32BE(20);
-if (width > 1024 || height > 1024) {
-  throw new Error(`entry.png is ${width}x${height}, over the 1024x1024 cap`);
+if (width !== 1024 || height !== 1024) {
+  throw new Error(`entry.png is ${width}x${height}, expected exactly 1024x1024`);
 }
 // The image must be a standard 8-bit truecolour (or truecolour+alpha) PNG.
 const bitDepth = bytes[24];
@@ -42,6 +44,7 @@ if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) {
 let pos = 8;
 let first = true;
 let seenIend = false;
+let idatBytes = 0;
 while (pos + 12 <= bytes.length) {
   const len = bytes.readUInt32BE(pos);
   const type = bytes.toString("ascii", pos + 4, pos + 8);
@@ -57,6 +60,9 @@ while (pos + 12 <= bytes.length) {
     throw new Error("entry.png does not start with an IHDR chunk");
   }
   first = false;
+  if (type === "IDAT") {
+    idatBytes += len;
+  }
   pos += 12 + len;
   if (type === "IEND") {
     seenIend = true;
@@ -65,6 +71,10 @@ while (pos + 12 <= bytes.length) {
 }
 if (!seenIend) {
   throw new Error("entry.png has no IEND chunk");
+}
+// The image must actually carry pixel data, not just headers.
+if (idatBytes === 0) {
+  throw new Error("entry.png has no IDAT pixel data");
 }
 copyFileSync(src, dst);
 // Verify the copy byte for byte, so a partial write never passes silently.
