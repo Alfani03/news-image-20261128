@@ -1,11 +1,14 @@
-// ni28 — Saturday 28 November 2026 world news in one image.
+// ni28 v2 — Saturday 28 November 2026 world news in one image.
 // Node 22, standard library only. The image is the entry.png beside
 // this file; the program copies it to /output/entry.png (or to
 // MAKEFUN_OUTPUT_DIR when set, for a local run).
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// v2: every PNG chunk's CRC32 is verified before the copy, so a
+// corrupted or truncated image fails here instead of reaching the judge.
 
 import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 const src = new URL("./entry.png", import.meta.url);
@@ -27,6 +30,41 @@ const width = bytes.readUInt32BE(16);
 const height = bytes.readUInt32BE(20);
 if (width > 1024 || height > 1024) {
   throw new Error(`entry.png is ${width}x${height}, over the 1024x1024 cap`);
+}
+// The image must be a standard 8-bit truecolour (or truecolour+alpha) PNG.
+const bitDepth = bytes[24];
+const colorType = bytes[25];
+if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) {
+  throw new Error(`entry.png is bit depth ${bitDepth}, color type ${colorType}, expected 8-bit RGB/RGBA`);
+}
+// Walk every PNG chunk and verify its CRC32, requiring IHDR first and
+// IEND last, so a truncated or corrupted file is rejected here.
+let pos = 8;
+let first = true;
+let seenIend = false;
+while (pos + 12 <= bytes.length) {
+  const len = bytes.readUInt32BE(pos);
+  const type = bytes.toString("ascii", pos + 4, pos + 8);
+  if (pos + 12 + len > bytes.length) {
+    throw new Error(`entry.png chunk ${type} is truncated`);
+  }
+  const stored = bytes.readUInt32BE(pos + 8 + len);
+  const actual = crc32(bytes.subarray(pos + 4, pos + 8 + len));
+  if (stored !== actual) {
+    throw new Error(`entry.png chunk ${type} fails its CRC check`);
+  }
+  if (first && type !== "IHDR") {
+    throw new Error("entry.png does not start with an IHDR chunk");
+  }
+  first = false;
+  pos += 12 + len;
+  if (type === "IEND") {
+    seenIend = true;
+    break;
+  }
+}
+if (!seenIend) {
+  throw new Error("entry.png has no IEND chunk");
 }
 copyFileSync(src, dst);
 // Verify the copy byte for byte, so a partial write never passes silently.
